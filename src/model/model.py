@@ -1,7 +1,6 @@
 import csv
 import glob
 import os
-import shutil
 import tempfile
 from pathlib import Path
 
@@ -102,15 +101,20 @@ class PhaseFieldRankingModel:
             matches = sorted(glob.glob(str(tmp_dir / "*_test_scores.csv")))
             if not matches:
                 raise RuntimeError("ranking produced no test-scores output")
-            rankings_path = output_dir / "rankings.csv"
-            shutil.copyfile(matches[0], rankings_path)
-
-        ranked = self._parse_rankings(rankings_path)
-        logger.info("wrote asset", path=str(rankings_path), ranked=len(ranked))
+            ranked = self._parse_rankings(Path(matches[0]))
 
         # Lower score = smaller reconstruction error = more similar to known
-        # chemistry = more promising. Surface the most promising inline.
+        # chemistry = more promising. The library writes a fixed-width,
+        # unsorted file ("Li Mg O        , 1.28, ..."); write a clean CSV,
+        # most promising first, instead of copying it.
         ranked_sorted = sorted(ranked, key=lambda r: r["score"])
+        rankings_path = output_dir / "rankings.csv"
+        with rankings_path.open("w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["rank", "phase_field", "score", "norm_score"])
+            for i, r in enumerate(ranked_sorted, 1):
+                writer.writerow([i, r["phase_field"], r["score"], r["norm_score"]])
+        logger.info("wrote asset", path=str(rankings_path), ranked=len(ranked))
         return {
             "count": len(ranked_sorted),
             "top_ranked": ranked_sorted[:20],

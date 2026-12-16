@@ -1,7 +1,7 @@
 {
   "$schema": "./model.schema.json",
   "name": "phase-field-ranking",
-  "version": "1.0.0",
+  "version": "1.1.0",
 
   "parameters": {
     "phase_fields": {
@@ -93,7 +93,7 @@
           "rankings.csv": {
             "type": "file",
             "mime_type": "text/csv",
-            "description": "Ranked phase fields with raw and normalised similarity scores"
+            "description": "Ranked phase fields, most promising first: rank, phase_field, score (lower = more similar to known chemistry), norm_score"
           },
           "count": {
             "type": "integer",

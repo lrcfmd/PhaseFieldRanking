@@ -23,13 +23,53 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.utils import check_array
 from sklearn.utils.validation import check_is_fitted
 
-from tensorflow.keras.models import Model
-from tensorflow.keras.layers import Lambda, Input, Dense, Dropout
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.losses import mse
-from tensorflow.keras import backend as K
+# Keras 3 (bundled with TensorFlow >= 2.16). The original Keras 2 version
+# called keras.backend functions on symbolic tensors (sampling in a Lambda,
+# vae.add_loss(...) on graph tensors), which Keras 3 rejects with "A KerasTensor
+# cannot be used as input to a TensorFlow function". The sampling and the VAE
+# loss now live in small layers; the maths is unchanged.
+import keras
+from keras import ops
+from keras.layers import Layer, Input, Dense, Dropout
+from keras.models import Model
+from keras.regularizers import l2
+from keras.losses import mean_squared_error as mse
 
 from ranking_phase_fields.score_utils import pairwise_distances_no_broadcast
+
+
+class _Sampling(Layer):
+    """Reparametrisation trick: z = z_mean + exp(z_log / 2) * N(0, I)."""
+
+    def __init__(self, seed=None, **kwargs):
+        super().__init__(**kwargs)
+        self.seed_generator = keras.random.SeedGenerator(seed)
+
+    def call(self, inputs):
+        z_mean, z_log = inputs
+        epsilon = keras.random.normal(ops.shape(z_mean), seed=self.seed_generator)
+        return z_mean + ops.exp(0.5 * z_log) * epsilon
+
+
+class _VAELoss(Layer):
+    """Adds the VAE loss (reconstruction + beta-weighted KL) and passes the
+    reconstruction through unchanged."""
+
+    def __init__(self, loss_fn, n_features, gamma, capacity, **kwargs):
+        super().__init__(**kwargs)
+        self.loss_fn = loss_fn
+        self.n_features = n_features
+        self.gamma = gamma
+        self.capacity = capacity
+
+    def call(self, inputs):
+        x, outputs, z_mean, z_log = inputs
+        reconstruction_loss = self.loss_fn(x, outputs) * self.n_features
+        kl_loss = 1 + z_log - ops.square(z_mean) - ops.exp(z_log)
+        kl_loss = -0.5 * ops.sum(kl_loss, axis=-1)
+        kl_loss = self.gamma * ops.abs(kl_loss - self.capacity)
+        self.add_loss(ops.mean(reconstruction_loss + kl_loss))
+        return outputs
 
 
 class VAE_:
@@ -175,41 +215,8 @@ class VAE_:
         self.decoder_neurons_ = self.decoder_neurons
 
     def sampling(self, args):
-        """Reparametrisation by sampling from Gaussian, N(0,I)
-        To sample from epsilon = Norm(0,I) instead of from likelihood Q(z|X)
-        with latent variables z: z = z_mean + sqrt(var) * epsilon
-
-        Parameters
-        ----------
-        args : tensor
-            Mean and log of variance of Q(z|X).
-    
-        Returns
-        -------
-        z : tensor
-            Sampled latent variable.
-        """
-
-        z_mean, z_log = args
-        batch = K.shape(z_mean)[0]  # batch size
-        dim = K.int_shape(z_mean)[1]  # latent dimension
-        epsilon = K.random_normal(shape=(batch, dim))  # mean=0, std=1.0
-
-        return z_mean + K.exp(0.5 * z_log) * epsilon
-
-    def vae_loss(self, inputs, outputs, z_mean, z_log):
-        """ Loss = Recreation loss + Kullback-Leibler loss
-        for probability function divergence (ELBO).
-        gamma > 1 and capacity != 0 for beta-VAE
-        """
-
-        reconstruction_loss = self.loss(inputs, outputs)
-        reconstruction_loss *= self.n_features_
-        kl_loss = 1 + z_log - K.square(z_mean) - K.exp(z_log)
-        kl_loss = -0.5 * K.sum(kl_loss, axis=-1)
-        kl_loss = self.gamma * K.abs(kl_loss - self.capacity)
-
-        return K.mean(reconstruction_loss + kl_loss)
+        """Reparametrisation by sampling from Gaussian, N(0,I): see _Sampling."""
+        return _Sampling(seed=self.random_state if isinstance(self.random_state, int) else None)(args)
 
     def _build_model(self):
         """Build VAE = encoder + decoder + vae_loss"""
@@ -228,8 +235,7 @@ class VAE_:
         z_mean = Dense(self.latent_dim)(layer)
         z_log = Dense(self.latent_dim)(layer)
         # Use parametrisation sampling
-        z = Lambda(self.sampling, output_shape=(self.latent_dim,))(
-            [z_mean, z_log])
+        z = _Sampling(seed=self.random_state if isinstance(self.random_state, int) else None)([z_mean, z_log])
         # Instantiate encoder
         encoder = Model(inputs, [z_mean, z_log, z])
         if self.verbose >= 1:
@@ -255,8 +261,9 @@ class VAE_:
         outputs = decoder(encoder(inputs)[2])
 
         # Instantiate VAE
+        outputs = _VAELoss(self.loss, self.n_features_, self.gamma,
+                           self.capacity)([inputs, outputs, z_mean, z_log])
         vae = Model(inputs, outputs)
-        vae.add_loss(self.vae_loss(inputs, outputs, z_mean, z_log))
         vae.compile(optimizer=self.optimizer)
         if self.verbose >= 1:
             vae.summary()

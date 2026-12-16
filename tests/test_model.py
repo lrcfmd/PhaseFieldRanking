@@ -32,14 +32,15 @@ def test_parse_rankings(tmp_path: Path) -> None:
     assert records[0]["score"] == pytest.approx(1.323)
 
 
-def test_rank_ternary(model: PhaseFieldRankingModel, tmp_path: Path) -> None:
-    """End-to-end: trains a small VAE and ranks a tiny ternary study."""
+@pytest.mark.parametrize("method", ["VAE", "AE", "VAE_encoder"])
+def test_rank_ternary(model: PhaseFieldRankingModel, tmp_path: Path, method: str) -> None:
+    """End-to-end: trains each model type and ranks a tiny ternary study."""
     out = tmp_path / "output"
     result = model.process(
         "rank", {}, {}, out,
         {
             "phase_fields": "ternary",
-            "method": "VAE",
+            "method": method,
             "features": "magpie",
             "nanions_train": 1,
             "anions_train": ["O", "S"],
@@ -54,7 +55,7 @@ def test_rank_ternary(model: PhaseFieldRankingModel, tmp_path: Path) -> None:
     assert rankings.exists()
     with rankings.open() as f:
         header = next(csv.reader(f))
-    assert header[0].strip().lower().startswith("phase fields")
+    assert header == ["rank", "phase_field", "score", "norm_score"]
 
     # value outputs
     assert result["count"] >= 1
