@@ -1,4 +1,5 @@
 import os
+import random
 
 
 def _container_cpus() -> int:
@@ -19,19 +20,29 @@ def _container_cpus() -> int:
 
 
 def _cap_thread_pools() -> None:
-    """Size the numeric libraries' thread pools to the container, not the host.
+    """Size every library's thread pools to the container, not the host.
 
-    TensorFlow and PyTorch (OpenMP) size their pools from the host's core
-    count. On the LMDS server (128 cores) TensorFlow's intra/inter-op pools
-    plus PyTorch's pool exceed the executor's per-container thread limit
-    (CONTAINER_PIDS_LIMIT, 512), and TensorFlow aborts mid-training with
-    "pthread_create() failed". These must be set before torch/tensorflow are
-    imported; values already set in the environment win.
+    TensorFlow (incl. tf.data) and PyTorch size their pools from the CPUs the
+    process may run on. The LMDS executor limits CPU by quota (--cpus 8), not
+    by pinning cores, so on the 128-core server each library sees 128 CPUs and
+    their pools together exceed the per-container thread limit
+    (CONTAINER_PIDS_LIMIT, 512): TensorFlow aborts mid-training with
+    "pthread_create() failed". So restrict this process's CPU affinity to as
+    many cores as the quota allows (a random subset, so concurrent runs spread
+    out) and set the thread-count variables to match. Threads inherit the
+    affinity, so this must run before torch/tensorflow are imported.
+    Values already set in the environment win.
     """
-    n = str(_container_cpus())
+    n = _container_cpus()
+    try:
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) > n:
+            os.sched_setaffinity(0, random.sample(allowed, n))
+    except (AttributeError, OSError):
+        pass
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                 "TF_NUM_INTRAOP_THREADS"):
-        os.environ.setdefault(var, n)
+        os.environ.setdefault(var, str(n))
     os.environ.setdefault("TF_NUM_INTEROP_THREADS", "2")
 
 
